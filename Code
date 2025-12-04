@@ -1,0 +1,616 @@
+import React, { useState, useEffect } from 'react';
+import { Calculator, FileSpreadsheet, Copy, Info, AlertCircle, CheckCircle2, DollarSign, Percent, Check, Sparkles, X, Loader2, MessageSquareText, Wand2 } from 'lucide-react';
+
+const AgencyCalculator = () => {
+  // --- STATE ---
+  const [mode, setMode] = useState('calc'); // 'calc' or 'blueprint'
+  
+  // Global Inputs
+  const [monthlyFee, setMonthlyFee] = useState(5000);
+  const [duration, setDuration] = useState(12);
+  const [profitType, setProfitType] = useState('percent'); // 'percent' or 'fixed'
+  const [profitValue, setProfitValue] = useState(20); // 20% or 1000€
+  
+  // UI States
+  const [showCopySuccess, setShowCopySuccess] = useState(false);
+  const [showAIModal, setShowAIModal] = useState(false);
+  const [aiMode, setAiMode] = useState('setup'); // 'setup' or 'proposal'
+  const [aiInput, setAiInput] = useState('');
+  const [isGenerating, setIsGenerating] = useState(false);
+  const [generatedContent, setGeneratedContent] = useState('');
+
+  // Services (Dynamic Rows)
+  const [services, setServices] = useState([
+    { id: 1, name: 'Gestione Social', allocation: 30 },
+    { id: 2, name: 'Grafica & Creatività', allocation: 25 },
+    { id: 3, name: 'Amministrazione', allocation: 10 },
+    { id: 4, name: 'Account & Supporto', allocation: 15 },
+    { id: 5, name: 'Onboarding / Setup', allocation: 10 },
+    { id: 6, name: 'Advertising Mgmt', allocation: 10 },
+  ]);
+
+  // --- CALCULATIONS ---
+  const totalContract = monthlyFee * duration;
+  
+  // Profit Calculation
+  const realTotalProfit = profitType === 'percent' ? totalContract * (profitValue / 100) : profitValue;
+
+  // Operating Budget (The money left to do the work)
+  const operatingBudgetTotal = Math.max(0, totalContract - realTotalProfit);
+  const operatingBudgetMonthly = operatingBudgetTotal / duration;
+
+  const totalAllocation = services.reduce((acc, curr) => acc + curr.allocation, 0);
+  const isAllocationValid = totalAllocation === 100;
+
+  // --- GEMINI API ---
+  const apiKey = ""; // API Key injected at runtime
+
+  const callGemini = async (prompt) => {
+    if (!apiKey) {
+      alert("API Key mancante. L'IA funzionerà solo nell'ambiente supportato.");
+      return null;
+    }
+    
+    setIsGenerating(true);
+    setGeneratedContent('');
+
+    try {
+      const response = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-09-2025:generateContent?key=${apiKey}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            contents: [{ parts: [{ text: prompt }] }]
+          })
+        }
+      );
+
+      const data = await response.json();
+      setIsGenerating(false);
+      
+      if (data.candidates && data.candidates[0].content) {
+        return data.candidates[0].content.parts[0].text;
+      } else {
+        throw new Error("Nessuna risposta valida dall'IA");
+      }
+    } catch (error) {
+      console.error("Errore Gemini:", error);
+      setIsGenerating(false);
+      setGeneratedContent("Errore durante la generazione. Riprova.");
+      return null;
+    }
+  };
+
+  const handleSmartSetup = async () => {
+    const prompt = `
+      Sei un project manager esperto di un'agenzia digitale. 
+      Basandoti su questa descrizione del progetto: "${aiInput}", 
+      suggerisci una lista di 5-8 servizi necessari e la loro percentuale di allocazione del budget.
+      
+      REGOLE:
+      1. La somma delle percentuali DEVE essere esattamente 100.
+      2. Usa incrementi di 5% quando possibile.
+      3. Restituisci SOLO un array JSON valido (senza markdown, senza backticks).
+      4. Formato: [{"name": "Nome Servizio", "allocation": 20}, ...]
+    `;
+
+    const result = await callGemini(prompt);
+    if (result) {
+      try {
+        // Clean markdown if present
+        const cleanJson = result.replace(/```json/g, '').replace(/```/g, '').trim();
+        const suggestedServices = JSON.parse(cleanJson);
+        
+        if (Array.isArray(suggestedServices)) {
+          // Add IDs
+          const mappedServices = suggestedServices.map((s, idx) => ({
+            id: Date.now() + idx,
+            name: s.name,
+            allocation: s.allocation
+          }));
+          setServices(mappedServices);
+          setShowAIModal(false);
+          setAiInput('');
+        }
+      } catch (e) {
+        setGeneratedContent("Errore nel parsing della risposta. Riprova con una descrizione più semplice.");
+      }
+    }
+  };
+
+  const handleGenerateProposal = async () => {
+    const servicesList = services.map(s => `- ${s.name}: ${s.allocation}% del budget operativo`).join('\n');
+    const prompt = `
+      Sei un account manager. Scrivi una bozza di email professionale in ITALIANO per presentare questo preventivo al cliente.
+      
+      DATI PROGETTO:
+      - Canone Mensile: ${monthlyFee}€
+      - Durata: ${duration} mesi
+      - Totale Investimento: ${totalContract}€
+      
+      STRUTTURA DEI SERVIZI (Budget Operativo):
+      ${servicesList}
+      
+      Obiettivo: Spiegare che l'investimento è stato accuratamente ripartito per garantire la massima qualità.
+      Tono: Professionale, entusiasta, orientato al valore.
+      Non includere saluti generici come [Nome Cliente], scrivi direttamente il corpo del testo.
+    `;
+
+    const result = await callGemini(prompt);
+    if (result) {
+      setGeneratedContent(result);
+    }
+  };
+
+  // --- HANDLERS ---
+  const handleServiceChange = (id, field, value) => {
+    setServices(services.map(s => s.id === id ? { ...s, [field]: value } : s));
+  };
+
+  const copyToClipboard = () => {
+    // Generates a TSV (Tab Separated Values) string for Excel/Sheets paste
+    let tsv = `VOCE\tVALORE / INPUT\tNOTE / FORMULE\n`;
+    tsv += `Canone Mensile\t${monthlyFee}\tInput\n`;
+    tsv += `Durata (Mesi)\t${duration}\tInput\n`;
+    tsv += `Totale Contratto\t=B2*B3\tFormula\n`;
+    tsv += `Tipo Utile\t${profitType}\tInput\n`;
+    tsv += `Valore Utile\t${profitValue}\tInput\n`;
+    tsv += `\n`;
+    tsv += `ANALISI BUDGET\t\t\n`;
+    tsv += `Utile Totale Riservato\t=SE(B5="percent"; B4*(B6/100); B6)\tFormula\n`;
+    tsv += `Budget Operativo Totale\t=MAX(0; B4 - B8)\tFormula\n`;
+    tsv += `Budget Operativo Mensile\t=B9 / B3\tFormula\n`;
+    tsv += `\n`;
+    tsv += `RIPARTIZIONE SERVIZI\t% ALLOCAZIONE\tBUDGET MENSILE\tBUDGET TOTALE\n`;
+    
+    services.forEach((s, idx) => {
+      const rowNum = 14 + idx; 
+      tsv += `${s.name}\t${s.allocation/100}\t=$B$10 * B${rowNum}\t=C${rowNum} * $B$3\n`;
+    });
+
+    tsv += `TOTALE\t=SOMMA(B14:B20)\t=SOMMA(C14:C20)\t=SOMMA(D14:D20)`;
+
+    try {
+      const textArea = document.createElement("textarea");
+      textArea.value = tsv;
+      textArea.style.position = "fixed";
+      textArea.style.left = "-9999px";
+      document.body.appendChild(textArea);
+      textArea.focus();
+      textArea.select();
+      const successful = document.execCommand('copy');
+      document.body.removeChild(textArea);
+      if (successful) {
+        setShowCopySuccess(true);
+        setTimeout(() => setShowCopySuccess(false), 4000);
+      }
+    } catch (err) {
+      console.error('Fallback copy failed', err);
+    }
+  };
+
+  // --- RENDER ---
+  return (
+    <div className="flex flex-col h-screen bg-slate-50 font-sans text-slate-800 overflow-hidden relative">
+      
+      {/* AI MODAL */}
+      {showAIModal && (
+        <div className="absolute inset-0 z-50 bg-black/50 flex items-center justify-center p-4 backdrop-blur-sm animate-in fade-in">
+          <div className="bg-white rounded-xl shadow-2xl w-full max-w-lg overflow-hidden flex flex-col max-h-[90vh]">
+            <div className="p-4 border-b border-gray-100 flex justify-between items-center bg-indigo-600 text-white">
+              <div className="flex items-center gap-2 font-bold">
+                <Sparkles size={20} className="text-yellow-300" />
+                Gemini AI Assistant
+              </div>
+              <button onClick={() => setShowAIModal(false)} className="hover:bg-white/20 p-1 rounded transition-colors">
+                <X size={20} />
+              </button>
+            </div>
+            
+            <div className="flex border-b border-gray-200">
+              <button 
+                onClick={() => { setAiMode('setup'); setGeneratedContent(''); }}
+                className={`flex-1 py-3 text-sm font-medium flex items-center justify-center gap-2 ${aiMode === 'setup' ? 'text-indigo-600 border-b-2 border-indigo-600 bg-indigo-50' : 'text-gray-500 hover:bg-gray-50'}`}
+              >
+                <Wand2 size={16} />
+                Smart Setup
+              </button>
+              <button 
+                onClick={() => { setAiMode('proposal'); setGeneratedContent(''); }}
+                className={`flex-1 py-3 text-sm font-medium flex items-center justify-center gap-2 ${aiMode === 'proposal' ? 'text-indigo-600 border-b-2 border-indigo-600 bg-indigo-50' : 'text-gray-500 hover:bg-gray-50'}`}
+              >
+                <MessageSquareText size={16} />
+                Scrivi Proposta
+              </button>
+            </div>
+
+            <div className="p-6 overflow-y-auto flex-1">
+              {aiMode === 'setup' ? (
+                <div className="space-y-4">
+                  <p className="text-sm text-gray-600">
+                    Descrivi il progetto (es. "Gestione social per ristorante locale" o "Sviluppo App Fintech"). 
+                    L'IA configurerà automaticamente i servizi e le percentuali per te.
+                  </p>
+                  <textarea 
+                    value={aiInput}
+                    onChange={(e) => setAiInput(e.target.value)}
+                    placeholder="Es: Campagna rebranding completa per startup tech, durata 6 mesi..."
+                    className="w-full h-32 p-3 border border-gray-300 rounded-lg text-sm focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 resize-none"
+                  />
+                  <button 
+                    onClick={handleSmartSetup}
+                    disabled={!aiInput.trim() || isGenerating}
+                    className="w-full bg-indigo-600 hover:bg-indigo-700 disabled:bg-gray-300 text-white py-2 rounded-lg font-medium flex items-center justify-center gap-2 transition-colors"
+                  >
+                    {isGenerating ? <Loader2 className="animate-spin" size={18} /> : <Sparkles size={18} />}
+                    Genera Configurazione
+                  </button>
+                  {generatedContent && <p className="text-red-500 text-xs mt-2">{generatedContent}</p>}
+                </div>
+              ) : (
+                <div className="space-y-4 h-full flex flex-col">
+                  <p className="text-sm text-gray-600">
+                    Genera una bozza di email basata sui dati attuali del calcolatore ({totalContract.toLocaleString()}€ totali per {services.length} servizi).
+                  </p>
+                  
+                  {!generatedContent && !isGenerating && (
+                    <button 
+                      onClick={handleGenerateProposal}
+                      className="w-full bg-purple-600 hover:bg-purple-700 text-white py-2 rounded-lg font-medium flex items-center justify-center gap-2 transition-colors"
+                    >
+                      <Sparkles size={18} />
+                      Scrivi Bozza Proposta
+                    </button>
+                  )}
+
+                  {isGenerating && (
+                    <div className="flex items-center justify-center py-8 text-purple-600">
+                      <Loader2 className="animate-spin mr-2" /> Sto scrivendo...
+                    </div>
+                  )}
+
+                  {generatedContent && (
+                    <div className="flex-1 bg-gray-50 p-4 rounded-lg border border-gray-200 text-sm whitespace-pre-wrap overflow-y-auto font-mono text-gray-700 leading-relaxed relative group">
+                      {generatedContent}
+                      <button 
+                        onClick={() => {
+                          const textArea = document.createElement("textarea");
+                          textArea.value = generatedContent;
+                          document.body.appendChild(textArea);
+                          textArea.select();
+                          document.execCommand('copy');
+                          document.body.removeChild(textArea);
+                          alert("Testo copiato!");
+                        }}
+                        className="absolute top-2 right-2 bg-white p-2 rounded shadow opacity-0 group-hover:opacity-100 transition-opacity hover:text-indigo-600"
+                        title="Copia testo"
+                      >
+                        <Copy size={16} />
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* TOOLBAR */}
+      <div className="bg-white border-b border-gray-200 p-4 flex justify-between items-center shadow-sm z-10">
+        <div className="flex items-center gap-3">
+          <div className="bg-indigo-600 text-white p-2 rounded-lg">
+            <Calculator size={24} />
+          </div>
+          <div>
+            <h1 className="text-xl font-bold text-slate-800">Profit First Calculator</h1>
+            <p className="text-xs text-slate-500 hidden sm:block">Tutorial Grafico & Generatore</p>
+          </div>
+        </div>
+
+        <div className="flex gap-3">
+          <button
+            onClick={() => setShowAIModal(true)}
+            className="flex items-center gap-2 bg-gradient-to-r from-purple-600 to-indigo-600 text-white px-4 py-2 rounded-lg text-sm font-medium shadow-md hover:shadow-lg transition-all animate-pulse-slow"
+          >
+            <Sparkles size={16} className="text-yellow-200" />
+            <span className="hidden sm:inline">AI Assistant</span>
+          </button>
+
+           <div className="flex bg-slate-100 rounded-lg p-1 border border-slate-200">
+            <button 
+              onClick={() => setMode('calc')}
+              className={`px-4 py-2 rounded-md text-sm font-medium transition-all ${mode === 'calc' ? 'bg-white shadow text-indigo-600' : 'text-slate-500 hover:text-slate-700'}`}
+            >
+              Simulatore
+            </button>
+            <button 
+              onClick={() => setMode('blueprint')}
+              className={`px-4 py-2 rounded-md text-sm font-medium transition-all flex items-center gap-2 ${mode === 'blueprint' ? 'bg-white shadow text-indigo-600' : 'text-slate-500 hover:text-slate-700'}`}
+            >
+              <FileSpreadsheet size={16} />
+              Mostra Formule
+            </button>
+          </div>
+
+          <div className="relative">
+            <button 
+              onClick={copyToClipboard}
+              className={`flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-medium transition-all shadow-sm ${showCopySuccess ? 'bg-emerald-100 text-emerald-700' : 'bg-emerald-600 hover:bg-emerald-700 text-white'}`}
+            >
+              {showCopySuccess ? <Check size={16} /> : <Copy size={16} />}
+              <span className="hidden sm:inline">{showCopySuccess ? 'Copiato!' : 'Copia'}</span>
+            </button>
+            {showCopySuccess && (
+              <div className="absolute top-12 right-0 bg-slate-800 text-white text-xs p-2 rounded shadow-lg w-64 z-50 animate-in fade-in slide-in-from-top-2">
+                Dati copiati! Incolla (Ctrl+V) nella cella A1 di un nuovo foglio Google.
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+
+      <div className="flex flex-1 overflow-hidden">
+        
+        {/* SIDEBAR EXPLANATION */}
+        <div className="w-80 bg-white border-r border-gray-200 overflow-y-auto hidden md:block">
+          <div className="p-6 space-y-6">
+            
+            {/* AI PROMO BOX */}
+            <div className="bg-gradient-to-br from-indigo-600 to-purple-700 rounded-xl p-5 text-white shadow-lg">
+              <div className="flex items-center gap-2 mb-3 font-bold text-yellow-300">
+                <Sparkles size={20} />
+                Novità AI
+              </div>
+              <p className="text-sm text-indigo-100 mb-4 leading-relaxed">
+                Non sai come dividere il budget? Usa il tasto <strong>AI Assistant</strong> in alto.
+              </p>
+              <ul className="text-xs space-y-2 text-indigo-50">
+                <li className="flex gap-2">
+                  <CheckCircle2 size={14} className="mt-0.5 shrink-0" />
+                  Genera servizi in automatico
+                </li>
+                <li className="flex gap-2">
+                  <CheckCircle2 size={14} className="mt-0.5 shrink-0" />
+                  Scrive bozze di preventivi
+                </li>
+              </ul>
+            </div>
+
+            <div className="bg-blue-50 border border-blue-100 rounded-lg p-4">
+              <h3 className="font-semibold text-blue-900 flex items-center gap-2 mb-2">
+                <Info size={18} />
+                Come usare questo tutorial
+              </h3>
+              <p className="text-sm text-blue-800 leading-relaxed">
+                Questo strumento ti mostra esattamente come costruire il tuo foglio. 
+                <br/><br/>
+                1. Usa la modalità <strong>Simulatore</strong> per calibrare i tuoi prezzi reali.
+                <br/>
+                2. Passa a <strong>Mostra Formule</strong> per vedere il codice esatto da incollare in Google Sheets.
+              </p>
+            </div>
+
+            <div>
+              <h4 className="font-bold text-slate-900 mb-3">Struttura Logica</h4>
+              <ol className="space-y-4 relative border-l-2 border-indigo-100 ml-2">
+                <li className="pl-4 relative">
+                  <div className="absolute -left-[9px] top-0 w-4 h-4 rounded-full bg-indigo-500 border-2 border-white"></div>
+                  <h5 className="text-sm font-semibold text-indigo-900">1. Input Globali</h5>
+                  <p className="text-xs text-slate-500 mt-1">Definisci quanto paga il cliente e per quanto tempo.</p>
+                </li>
+                <li className="pl-4 relative">
+                  <div className="absolute -left-[9px] top-0 w-4 h-4 rounded-full bg-indigo-500 border-2 border-white"></div>
+                  <h5 className="text-sm font-semibold text-indigo-900">2. Profit First</h5>
+                  <p className="text-xs text-slate-500 mt-1">L'utile viene rimosso <em>prima</em> di calcolare i budget operativi.</p>
+                </li>
+                <li className="pl-4 relative">
+                  <div className="absolute -left-[9px] top-0 w-4 h-4 rounded-full bg-indigo-500 border-2 border-white"></div>
+                  <h5 className="text-sm font-semibold text-indigo-900">3. Ripartizione</h5>
+                  <p className="text-xs text-slate-500 mt-1">Il budget rimanente viene diviso tra i reparti.</p>
+                </li>
+              </ol>
+            </div>
+          </div>
+        </div>
+
+        {/* MAIN SPREADSHEET AREA */}
+        <div className="flex-1 overflow-auto bg-slate-100 p-4 sm:p-8">
+          
+          <div className="max-w-4xl mx-auto bg-white shadow-xl rounded-xl border border-gray-300 overflow-hidden">
+            
+            {/* SPREADSHEET HEADER (A, B, C, D) */}
+            <div className="grid grid-cols-[40px_1.5fr_1fr_1fr_1fr] bg-slate-50 border-b border-gray-300 text-center text-xs text-gray-500 font-medium">
+              <div className="py-2 border-r"></div>
+              <div className="py-2 border-r">A</div>
+              <div className="py-2 border-r">B</div>
+              <div className="py-2 border-r">C</div>
+              <div className="py-2">D</div>
+            </div>
+
+            {/* ROW 1: TITLE */}
+            <div className="grid grid-cols-[40px_1fr] border-b border-gray-200">
+              <div className="bg-slate-50 border-r border-gray-200 text-center py-2 text-xs text-gray-400">1</div>
+              <div className="p-2 font-bold text-indigo-700 bg-indigo-50">CALCOLATORE BUDGET PROGETTO</div>
+            </div>
+
+            {/* SECTION: GLOBAL INPUTS */}
+            {[
+              { id: 2, label: 'Canone Mensile (€)', val: monthlyFee, set: setMonthlyFee, type: 'currency', form: 'INPUT MANUALE' },
+              { id: 3, label: 'Durata (Mesi)', val: duration, set: setDuration, type: 'number', form: 'INPUT MANUALE' },
+              { id: 4, label: 'Totale Contratto', val: totalContract, type: 'currency', isCalc: true, form: '=B2 * B3' },
+              { id: 5, label: 'Tipo di Utile', val: profitType, set: setProfitType, type: 'select', options: ['percent', 'fixed'], form: 'Menù a Tendina' },
+              { id: 6, label: `Valore Utile ${profitType === 'percent' ? '(%)' : '(€)'}`, val: profitValue, set: setProfitValue, type: 'number', form: 'INPUT MANUALE' },
+            ].map((row, idx) => (
+              <div key={row.id} className="grid grid-cols-[40px_1.5fr_1fr_2fr] border-b border-gray-200 group hover:bg-slate-50 transition-colors">
+                <div className="bg-slate-50 border-r border-gray-200 flex items-center justify-center text-xs text-gray-400">{row.id}</div>
+                <div className="p-2 border-r border-gray-200 text-sm font-medium text-slate-700 flex items-center">{row.label}</div>
+                <div className="p-2 border-r border-gray-200 relative">
+                  {!row.isCalc ? (
+                    row.type === 'select' ? (
+                      <select 
+                        value={row.val} 
+                        onChange={(e) => row.set(e.target.value)}
+                        className="w-full text-sm border-gray-300 rounded-md focus:ring-indigo-500 focus:border-indigo-500 bg-white"
+                      >
+                        <option value="percent">Percentuale (%)</option>
+                        <option value="fixed">Fisso (€)</option>
+                      </select>
+                    ) : (
+                      <input 
+                        type="number" 
+                        value={row.val} 
+                        onChange={(e) => row.set(Number(e.target.value))}
+                        className="w-full text-sm border-gray-300 rounded-md focus:ring-indigo-500 focus:border-indigo-500"
+                      />
+                    )
+                  ) : (
+                    <div className="w-full h-full flex items-center text-slate-500 bg-slate-100 px-2 rounded font-mono text-sm">
+                      {mode === 'blueprint' ? row.form : (row.type === 'currency' ? `${row.val.toLocaleString('it-IT')} €` : row.val)}
+                    </div>
+                  )}
+                </div>
+                <div className="p-2 text-xs text-gray-400 italic flex items-center">
+                  {mode === 'blueprint' ? 'Formula per foglio:' : 'Descrizione:'} 
+                  <span className="ml-2 font-mono text-indigo-600 bg-indigo-50 px-1 rounded">{row.form}</span>
+                </div>
+              </div>
+            ))}
+
+            {/* SPACER ROW */}
+            <div className="grid grid-cols-[40px_1fr] border-b border-gray-200 h-8 bg-slate-50">
+               <div className="border-r border-gray-200 text-center py-1 text-xs text-gray-400">7</div>
+               <div></div>
+            </div>
+
+            {/* SECTION: PROFIT & OPERATING BUDGET */}
+            {[
+              { id: 8, label: 'Utile Totale Riservato', val: realTotalProfit, form: '=SE(B5="percent"; B4*B6%; B6)' },
+              { id: 9, label: 'BUDGET OPERATIVO TOTALE', val: operatingBudgetTotal, form: '=MAX(0; B4 - B8)', bold: true },
+              { id: 10, label: 'Budget Operativo Mensile', val: operatingBudgetMonthly, form: '=B9 / B3' },
+            ].map((row) => (
+               <div key={row.id} className="grid grid-cols-[40px_1.5fr_1fr_2fr] border-b border-gray-200 bg-yellow-50/30">
+                <div className="bg-slate-50 border-r border-gray-200 flex items-center justify-center text-xs text-gray-400">{row.id}</div>
+                <div className={`p-2 border-r border-gray-200 text-sm text-slate-800 flex items-center ${row.bold ? 'font-bold' : ''}`}>{row.label}</div>
+                <div className="p-2 border-r border-gray-200">
+                   <div className={`w-full h-full flex items-center px-2 rounded font-mono text-sm ${row.bold ? 'text-emerald-700 font-bold' : 'text-slate-600'}`}>
+                      {mode === 'blueprint' ? row.form : `${row.val.toLocaleString('it-IT', {maximumFractionDigits: 2})} €`}
+                    </div>
+                </div>
+                <div className="p-2 text-xs text-gray-400 flex items-center">
+                   {mode === 'blueprint' && <span className="font-mono text-indigo-600 bg-indigo-50 px-1 rounded">{row.form}</span>}
+                </div>
+              </div>
+            ))}
+
+            {/* SPACER ROW */}
+            <div className="grid grid-cols-[40px_1fr] border-b border-gray-200 h-8 bg-slate-50">
+               <div className="border-r border-gray-200 text-center py-1 text-xs text-gray-400">11</div>
+               <div></div>
+            </div>
+            
+             {/* TABLE HEADER ROW */}
+            <div className="grid grid-cols-[40px_1.5fr_1fr_1fr_1fr] border-b border-gray-200 bg-slate-100 font-bold text-xs text-slate-600 uppercase tracking-wider">
+               <div className="border-r border-gray-200 text-center py-2 text-gray-400 font-normal">13</div>
+               <div className="p-2 border-r border-gray-200">Servizio / Reparto</div>
+               <div className="p-2 border-r border-gray-200 text-center">% Allocazione</div>
+               <div className="p-2 border-r border-gray-200 text-right">Mensile Ripartito</div>
+               <div className="p-2 text-right">Totale Ripartito</div>
+            </div>
+
+            {/* SERVICES ROWS */}
+            {services.map((service, index) => {
+               const rowNum = 14 + index;
+               const monthlyAmt = operatingBudgetMonthly * (service.allocation / 100);
+               const totalAmt = monthlyAmt * duration;
+               
+               return (
+                <div key={service.id} className="grid grid-cols-[40px_1.5fr_1fr_1fr_1fr] border-b border-gray-200 hover:bg-blue-50/50 transition-colors group">
+                  <div className="bg-slate-50 border-r border-gray-200 flex items-center justify-center text-xs text-gray-400">{rowNum}</div>
+                  
+                  {/* Name Input */}
+                  <div className="p-2 border-r border-gray-200">
+                    <input 
+                      type="text" 
+                      value={service.name} 
+                      onChange={(e) => handleServiceChange(service.id, 'name', e.target.value)}
+                      className="w-full text-sm bg-transparent border-none focus:ring-0 p-0 text-slate-700 font-medium placeholder-gray-400"
+                      placeholder="Nome Servizio..."
+                    />
+                  </div>
+
+                  {/* Allocation Input */}
+                  <div className="p-2 border-r border-gray-200 flex items-center justify-center">
+                     <div className="relative w-24">
+                        <input 
+                          type="number" 
+                          step="5"
+                          min="0"
+                          max="100"
+                          value={service.allocation} 
+                          onChange={(e) => handleServiceChange(service.id, 'allocation', Number(e.target.value))}
+                          className="w-full text-sm text-center border-gray-300 rounded-md focus:ring-indigo-500 focus:border-indigo-500 p-1"
+                        />
+                        <div className="absolute right-6 top-1.5 pointer-events-none text-gray-400 text-xs">%</div>
+                     </div>
+                  </div>
+
+                  {/* Monthly Calc */}
+                  <div className="p-2 border-r border-gray-200 text-right flex items-center justify-end font-mono text-sm text-slate-600 bg-slate-50">
+                    {mode === 'blueprint' ? 
+                      <span className="text-[10px] text-blue-600">=$B$10*B{rowNum}</span> : 
+                      `${monthlyAmt.toLocaleString('it-IT', {maximumFractionDigits: 0})} €`
+                    }
+                  </div>
+
+                  {/* Total Calc */}
+                  <div className="p-2 text-right flex items-center justify-end font-mono text-sm text-slate-600 bg-slate-50">
+                     {mode === 'blueprint' ? 
+                      <span className="text-[10px] text-blue-600">=C{rowNum}*$B$3</span> : 
+                      `${totalAmt.toLocaleString('it-IT', {maximumFractionDigits: 0})} €`
+                    }
+                  </div>
+                </div>
+               );
+            })}
+
+             {/* TOTALS FOOTER */}
+             <div className="grid grid-cols-[40px_1.5fr_1fr_1fr_1fr] border-b border-gray-200 bg-slate-100 font-bold text-sm">
+               <div className="bg-slate-50 border-r border-gray-200 text-center py-2 text-xs text-gray-400 font-normal">{14 + services.length}</div>
+               <div className="p-2 border-r border-gray-200 text-right text-slate-500 uppercase text-xs tracking-wider pt-3">Totale Allocato:</div>
+               <div className={`p-2 border-r border-gray-200 text-center flex items-center justify-center ${isAllocationValid ? 'text-emerald-600' : 'text-red-600'}`}>
+                 {totalAllocation}%
+                 {!isAllocationValid && <AlertCircle size={14} className="ml-1" />}
+               </div>
+               <div className="p-2 border-r border-gray-200 text-right text-slate-700 font-mono pt-2">
+                 {mode === 'blueprint' ? '=SOMMA(C14:C20)' : (operatingBudgetMonthly * (totalAllocation/100)).toLocaleString('it-IT') + ' €'}
+               </div>
+               <div className="p-2 text-right text-slate-700 font-mono pt-2">
+                 {mode === 'blueprint' ? '=SOMMA(D14:D20)' : (operatingBudgetTotal * (totalAllocation/100)).toLocaleString('it-IT') + ' €'}
+               </div>
+            </div>
+
+            {/* VALIDATION MESSAGE */}
+            <div className={`p-3 text-center text-sm font-medium ${isAllocationValid ? 'bg-emerald-50 text-emerald-700' : 'bg-red-50 text-red-700'}`}>
+               {isAllocationValid ? 
+                <span className="flex items-center justify-center gap-2"><CheckCircle2 size={16} /> Ripartizione Perfetta: Il 100% del budget operativo è assegnato.</span> :
+                <span className="flex items-center justify-center gap-2"><AlertCircle size={16} /> Attenzione: La somma delle percentuali è {totalAllocation}%. Deve essere 100%.</span>
+               }
+            </div>
+
+          </div>
+          
+          <div className="max-w-4xl mx-auto mt-6 text-center">
+             <p className="text-sm text-slate-500">
+               Modifica i valori nelle caselle bianche per testare. Clicca <strong>"Mostra Formule"</strong> per vedere come ricreare questo foglio.
+             </p>
+          </div>
+
+        </div>
+      </div>
+    </div>
+  );
+};
+
+export default AgencyCalculator;
